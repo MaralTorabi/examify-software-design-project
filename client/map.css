@@ -1,0 +1,20 @@
+.map-page {
+  width: min(1120px, calc(100% - 1.5rem));
+  margin: clamp(1rem, 4vw, 3rem) auto;
+}
+.map-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem;
+  align-items: end;
+}
+#centers-map {
+  height: clamp(18rem, 55vh, 34rem);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  direction: ltr;
+}
+#location-results { display: grid; gap: .4rem; }
+#location-batches label { display: flex; align-items: center; gap: .4rem; }
+#location-batches input[type="checkbox"] { width: auto; accent-color: var(--green); }
+.location-label { font-family: Tahoma, "Segoe UI", sans-serif; unicode-bidi: plaintext; }

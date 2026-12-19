@@ -4,6 +4,7 @@ const byId = (id) => document.getElementById(id);
 const faNumber = new Intl.NumberFormat("fa-IR");
 const faPercent = new Intl.NumberFormat("fa-IR", { style: "percent", maximumFractionDigits: 1 });
 const levels = { Easy: "آسان", Medium: "متوسط", Hard: "سخت" };
+const examStates = { Created: "ایجاد شده", InProgress: "در حال اجرا", Completed: "پایان‌یافته", Graded: "نمره‌گذاری شده" };
 const reviewLabels = { pending: "در انتظار بررسی", approved: "تأیید شده", rejected: "رد شده" };
 const errorLabels = {
   AUTHENTICATION_FAILED: "ایمیل، رمز یا نشست ورود معتبر نیست.",
@@ -84,6 +85,8 @@ function logout() {
   byId("documents").replaceChildren(new Option("انتخاب منبع", ""));
   byId("question-bank").hidden = true;
   byId("generation-note").textContent = "";
+  byId("use-live").checked = false;
+  byId("assistant-result").textContent = "";
   showError("");
   showPanel(0);
 }
@@ -133,6 +136,7 @@ function refreshBankControls() {
   const pending = state.questions.filter((item) => item.review_status === "pending").length;
   const approved = state.questions.filter((item) => item.review_status === "approved" || !state.document.is_owner).length;
   byId("generate").hidden = !state.document.is_owner;
+  byId("live-choice").hidden = !state.document.is_owner;
   byId("approve-all").hidden = !state.document.is_owner || !pending;
   byId("start").disabled = !approved;
   byId("bank-summary").textContent = `${faNumber.format(approved)} سؤال قابل استفاده در آزمون`;
@@ -293,15 +297,20 @@ byId("documents").addEventListener("change", (event) => {
 
 byId("generate").addEventListener("click", (event) => run(async () => {
   byId("generation-note").textContent = "در حال تولید سؤال…";
+  const useLive = byId("use-live").checked;
   let result;
   try {
-    result = await post(`${documentPath()}/generate-questions`, { question_count: 8, language: "fa" });
+    result = await post(`${documentPath()}/generate-questions`, {
+      question_count: 8, language: "fa", use_live: useLive,
+    });
   } finally {
     byId("generation-note").textContent = "";
   }
-  byId("generation-note").textContent = result.questions.length
-    ? `${faNumber.format(result.questions.length)} سؤال آزمایشی اضافه شد. پاسخ‌ها را پیش از تأیید بررسی کنید.`
-    : "از این متن سؤال تازه‌ای به بانک اضافه نشد.";
+  const mode = result.generation_mode === "live" ? "زنده" : "آفلاین";
+  const summary = result.questions.length
+    ? `${faNumber.format(result.questions.length)} سؤال اضافه شد. پاسخ‌ها را پیش از تأیید بررسی کنید.`
+    : "سؤال تازه‌ای به بانک اضافه نشد.";
+  byId("generation-note").textContent = `حالت تولید: ${mode}. ${summary}`;
   await loadQuestions();
 }, event.currentTarget));
 
@@ -322,9 +331,40 @@ byId("start").addEventListener("click", (event) => run(async () => {
     target_question_count: Math.min(5, available),
   });
   state.exam = session;
+  byId("assistant-result").textContent = "";
   state.exam = await post(`${examPath()}/start`);
   await loadQuestion();
   showPanel(2);
+}, event.currentTarget));
+
+byId("assistant").addEventListener("toggle", async (event) => {
+  const faq = byId("assistant-faq");
+  if (!event.currentTarget.open || faq.dataset.loaded) return;
+  try {
+    const config = await request("/api/v1/assistant/config");
+    const entries = config.faq.map(({ question, answer }) => {
+      const entry = node("p");
+      entry.append(node("strong", question), document.createElement("br"), answer);
+      return entry;
+    });
+    faq.replaceChildren(...entries);
+    faq.dataset.loaded = "true";
+  } catch {
+    faq.textContent = "راهنما در دسترس نیست. برای تلاش دوباره، بخش را باز کنید.";
+  }
+});
+
+byId("assistant-status").addEventListener("click", (event) => run(async () => {
+  const output = byId("assistant-result");
+  output.textContent = "";
+  if (!state.exam) {
+    output.textContent = "هنوز آزمونی در این صفحه شروع نشده است.";
+    return;
+  }
+  const status = await request(`${examPath()}/status`);
+  const count = faNumber.format(status.answered_count);
+  const target = faNumber.format(status.target_question_count);
+  output.textContent = `${examStates[status.state]} · ${count} پاسخ از ${target}`;
 }, event.currentTarget));
 
 function newSubmissionId() {

@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     ai_api_key: str = ""
     ai_model: str = "mock-generator"
 
+    # Exam center management. Empty disables writes.
+    location_editor_token: str = ""
+
     @property
     def upload_path(self) -> Path:
         """Returns the resolved upload storage directory."""

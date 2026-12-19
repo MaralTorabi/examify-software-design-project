@@ -97,3 +97,30 @@ The project baseline is anchored at tag `architecture-v1.0` on `main`. Team memb
 - `feat/services-ingestion`: PDF page-level parsing and validation.
 
 All feature branches branch from and merge cleanly back into `main` against frozen `core/` contracts.
+
+## 4. Exam centers and local assistant
+
+From the repository root, create a separate Windows environment and launch the app.
+
+```powershell
+uv python install 3.14
+$examifyEnv = Join-Path $env:TEMP 'examify-integration-py314'
+uv venv --python 3.14 $examifyEnv
+$examifyPython = Join-Path $examifyEnv 'Scripts/python.exe'
+uv pip install --python $examifyPython -r pyproject.toml --extra dev
+& $examifyPython -B -m uvicorn api.main:app --host 127.0.0.1 --port 8000
+```
+
+- Open `/` for the exam, `/docs` for Swagger, and `/map` for the public exam center map. The map refreshes every five seconds and keeps a local list when Leaflet or the tile service is unavailable. The base map uses Leaflet from unpkg and OpenStreetMap tiles.
+- `GET /api/v1/locations?q=…&batch=2&batch=3` reads centers. Omit `batch` to search all groups. The app copies the five scenario points into its own SQLite catalog on startup.
+- `POST /api/v1/locations/{batch}` appends one center to the selected batch. Set `LOCATION_EDITOR_TOKEN` to a private operator token before startup and send it as the `X-Location-Editor-Token` header. Writes are disabled by default.
+- `GET /api/v1/assistant/config` provides the local FAQ and an HTTP connector description. The `check_exam_status` tool calls `GET /api/v1/exams/{session_id}/status` with the exam owner's bearer token. The FAQ and status widget in the exam sidebar work without an external model or paid key. The connector description is for an HTTP tool and uses a relative URL, so external clients must resolve it against the server origin.
+- The question bank's optional live toggle sends `use_live`. The app shows the generation mode returned by the API. Mock generation is the default and remains available when the live provider cannot be used.
+
+Run the integration tests, the full suite, and Ruff from the repository root.
+
+```powershell
+& $examifyPython -B -m pytest -p no:cacheprovider tests/api/test_integration_scenarios.py
+& $examifyPython -B -m pytest -p no:cacheprovider
+& $examifyPython -B -m ruff check --no-cache .
+```

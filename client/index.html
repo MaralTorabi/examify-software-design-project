@@ -31,6 +31,13 @@
         <li><span aria-hidden="true">۳</span> پاسخ به آزمون</li>
         <li><span aria-hidden="true">۴</span> نتیجه و مرور</li>
       </ol>
+      <a href="/map">نقشهٔ مراکز آزمون</a>
+      <details id="assistant" class="question-card">
+        <summary>راهنمای آزمون</summary>
+        <div id="assistant-faq"></div>
+        <button type="button" class="small secondary" id="assistant-status">وضعیت آزمون جاری</button>
+        <p id="assistant-result" class="muted" role="status"></p>
+      </details>
     </aside>
 
     <div class="workspace">
@@ -86,8 +93,12 @@
               <h3>بانک سؤال</h3>
               <p id="bank-summary" class="muted"></p>
             </div>
-            <button type="button" id="generate" class="secondary">تولید سؤال آزمایشی</button>
+            <button type="button" id="generate" class="secondary">تولید سؤال</button>
           </div>
+          <label id="live-choice" class="live-choice">
+            <input id="use-live" type="checkbox">
+            درخواست تولید زنده (متن سند ممکن است به ارائه‌دهندهٔ مدل ارسال شود)
+          </label>
           <p id="generation-note" class="muted" role="status"></p>
           <div id="questions" class="question-list"></div>
           <div class="actions">

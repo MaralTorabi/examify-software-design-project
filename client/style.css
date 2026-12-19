@@ -86,6 +86,10 @@ legend { font-size: 1.13rem; font-weight: bold; margin-block-end: .75rem; }
 .metrics strong { font-size: clamp(1rem, 3vw, 1.4rem); }
 .metrics span { font-size: .85rem; }
 #weak-topics ul, #review-pages ul { margin-block-start: .5rem; }
+.live-choice { display: flex; align-items: baseline; gap: .5rem; font-size: .9rem; }
+.live-choice input[type="checkbox"] { width: auto; accent-color: var(--green); }
+#assistant { margin-block-start: .75rem; }
+#assistant-faq p, #assistant-status { margin-block-start: .65rem; }
 
 @media (max-width: 730px) {
   .bar-inner, .layout { width: calc(100% - 1.5rem); }

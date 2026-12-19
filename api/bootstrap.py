@@ -12,11 +12,12 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from api.exception_handlers import register_exception_handlers
-from api.routes import auth, documents, exams, health
+from api.routes import auth, documents, exams, health, integration
 from api.storage import PrototypeStore
 from core.config import Settings, get_settings
 from services.ai import OfflineMockAIAdapter, QuestionGenerationService
 from services.ai.live_adapter import build_default_ai_adapter
+from services.integration.locations import initialize_locations
 
 DEFAULT_DEV_SECRET = "examify-development-secret-key-change-in-production"
 CLIENT_PATH = Path(__file__).resolve().parent.parent / "client"
@@ -32,6 +33,8 @@ def init_db(store: PrototypeStore, *, initialize_domain: bool) -> None:
         else:
             init_domain_db()
     store.init_db()
+    with store.transaction(write=True) as connection:
+        initialize_locations(connection)
 
 
 def create_app(
@@ -79,12 +82,16 @@ def create_app(
         allow_headers=["Authorization", "Content-Type"],
         expose_headers=["X-Request-ID"],
     )
-    for router in (health.router, auth.router, documents.router, exams.router):
+    for router in (health.router, auth.router, documents.router, exams.router, integration.router):
         app.include_router(router)
 
     @app.get("/", include_in_schema=False)
     def index():
         return FileResponse(CLIENT_PATH / "index.html")
+
+    @app.get("/map", include_in_schema=False)
+    def exam_centers():
+        return FileResponse(CLIENT_PATH / "map.html")
 
     app.mount("/static", StaticFiles(directory=CLIENT_PATH), name="static")
     return app

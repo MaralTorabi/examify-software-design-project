@@ -142,6 +142,33 @@ The **177 UFP / 180.54 AFP** result is the requested course count. A standards a
 
 نتیجهٔ **۱۷۷ نقطهٔ تعدیل‌نشده و ۱۸۰٫۵۴ نقطهٔ تعدیل‌شده** مربوط به شمارش درخواستی درس است. در ممیزی استاندارد، گروه‌های داده بر اساس دید کاربر تعیین می‌شوند و باید بررسی شود که صفحات، استنادها و ردیف‌های مجموعهٔ آزمون RET فایل منطقی والد محسوب می‌شوند یا خیر. EIF باید گروه منطقی‌ای باشد که برنامه‌ای دیگر آن را نگهداری کند و Examify به آن رجوع کند. کتابخانهٔ استخراج، آداپتر راه دور و شبیه‌ساز محلی مؤلفه‌های پردازشی هستند. در شمارش درس گروه‌های دادهٔ مبادله‌شدهٔ آن‌ها لحاظ شده‌اند و برای ممیزی استاندارد باید شواهد نگهداری خارجی ارائه شود. صدور اولیهٔ سؤال تطبیقی جایگاه پاسخ می‌سازد و می‌تواند نشست را پیش ببرد. بنابراین در طبقه‌بندی دقیق‌تر باید به‌عنوان تراکنش تغییردهندهٔ وضعیت بررسی شود. بازیابی گزارش ذخیره‌شده می‌تواند EQ باشد. لاگ، وضعیت سلامت و OpenAPI نیز باید در برابر نیازمندی‌های کارکردی ذی‌نفعان بررسی شوند. رقم تعدیل‌شده برای درس به روش کلاسیک ارائه شده و UFP جداگانه گزارش شده است.
 
+## 7. Integration & Extension Delta | افزایش ناشی از یکپارچه‌سازی
+
+The original course baseline remains **177 UFP / 180.54 AFP**. The rows below count new user-recognizable functions within the same application boundary.
+
+| Class | New function | DET / RET or FTR | Complexity | Delta UFP |
+| --- | --- | --- | --- | ---: |
+| ILF | Exam center catalog managed by Examify | 5 DETs (ID, batch, latitude, longitude, label), 1 RET | Low | 7 |
+| EI | Add a point to a center batch | 5 DETs (batch, latitude, longitude, label, confirmation), 1 FTR (catalog) | Low | 3 |
+| EO | Read current exam progress with a derived count of submitted answers | 4 DETs (session ID, state, answered count, target count), 2 logical FTRs (session, answers) | Low | 4 |
+| EQ | List and search exam centers by label and batch, including through the map | 6 DETs (query, batch, ID, latitude, longitude, label), 1 FTR (catalog) | Low | 3 |
+| EQ | Retrieve the local assistant FAQ and tool description | 7 DETs (tool name, description, HTTP method, path, input definition, authentication definition, FAQ entry), 0 FTRs | Low | 3 |
+| EIF | No new externally maintained logical data group | The JSON files initialize the internal catalog. The Leaflet library and base tiles are presentation infrastructure. | — | 0 |
+
+Map refresh, alternate UI access to exam progress, and the transport description for the status tool are not counted as duplicate transactions. The live toggle extends baseline EI06, whose complexity remains high.
+
+| Class | Baseline UFP | Delta | Updated UFP |
+| --- | ---: | ---: | ---: |
+| ILF | 77 | 7 | 84 |
+| EIF | 10 | 0 | 10 |
+| EI | 54 | 3 | 57 |
+| EO | 15 | 4 | 19 |
+| EQ | 21 | 6 | 27 |
+| **Total UFP** | **177** | **20** | **197** |
+| **AFP at baseline VAF 1.02** | **180.54** | **20.40** | **200.94** |
+
+با حفظ ضریب تعدیل خط مبنا (۱٫۰۲)، افزودهٔ این نسخه ۲۰ UFP و ۲۰٫۴۰ AFP است. شمارش به‌روزشده به ۱۹۷ UFP و ۲۰۰٫۹۴ AFP می‌رسد.
+
 ### References | منابع
 
 - [Examify Software Architecture v1.0](../SOFTWARE_ARCHITECTURE.md) and [Sprint task list](../SPRINT_1H_TASKLIST.md).
