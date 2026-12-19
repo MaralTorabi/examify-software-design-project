@@ -3,9 +3,11 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import inspect, select
 
 from api.bootstrap import create_app
 from core.config import Settings
+from domain.persistence.models import GenerationRunModel, QuestionModel
 
 EDITOR_HEADERS = {"X-Location-Editor-Token": "location-test-token"}
 
@@ -71,7 +73,7 @@ def test_add_location_validates_auth_and_persists_across_restart(app):
         assert len(restarted.get("/api/v1/locations").json()) == 6
 
 
-def test_exam_status_tool_requires_ownership_and_reports_progress(client):
+def test_exam_status_tool_requires_ownership_and_reports_progress(client, app):
     config = client.get("/api/v1/assistant/config").json()
     assert config["name"] == "check_exam_status"
     assert config["method"] == "GET"
@@ -131,3 +133,13 @@ def test_exam_status_tool_requires_ownership_and_reports_progress(client):
     assert submitted.status_code == 200
     final = client.get(path, headers=owner).json()
     assert final == {**initial.json(), "state": "Completed", "answered_count": 1}
+
+    with app.state.session_factory() as session:
+        run = session.scalars(select(GenerationRunModel)).one()
+        stored_question = session.scalars(select(QuestionModel)).one()
+        assert run.generated_count == 1
+        assert stored_question.generation_run_id == run.id
+        assert stored_question.review_status == "approved"
+        assert not any(
+            name.startswith("prototype_") for name in inspect(session.get_bind()).get_table_names()
+        )

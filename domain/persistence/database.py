@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from sqlalchemy import Engine, create_engine, event
+from sqlalchemy.engine import URL
 from sqlalchemy.orm import Session, sessionmaker
 
 from core.config import get_settings
@@ -14,27 +15,26 @@ _engine: Engine | None = None
 _session_factory: sessionmaker[Session] | None = None
 
 
+def build_engine(url: str | URL) -> Engine:
+    """Create an independent engine with the application's SQLite settings."""
+    is_sqlite = url.startswith("sqlite") if isinstance(url, str) else url.get_backend_name() == "sqlite"
+    engine = create_engine(url, connect_args={"check_same_thread": False} if is_sqlite else {})
+    if is_sqlite:
+        @event.listens_for(engine, "connect")
+        def set_sqlite_pragma(dbapi_connection: Any, connection_record: Any) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.close()
+    return engine
+
 def get_engine(database_url: str | None = None) -> Engine:
-    """Returns or initializes the singleton SQLAlchemy 2.x engine with SQLite WAL optimization."""
-    global _engine
+    """Get the default engine for standalone domain callers."""
+    global _engine, _session_factory
     if _engine is None or (database_url and str(_engine.url) != database_url):
-        url = database_url or get_settings().database_url
-        connect_args: dict[str, Any] = {}
-        if url.startswith("sqlite"):
-            connect_args["check_same_thread"] = False
-
-        _engine = create_engine(url, connect_args=connect_args)
-
-        # Enforce WAL mode and foreign key constraints for SQLite connections
-        if url.startswith("sqlite"):
-            @event.listens_for(_engine, "connect")
-            def set_sqlite_pragma(dbapi_connection: Any, connection_record: Any) -> None:
-                cursor = dbapi_connection.cursor()
-                cursor.execute("PRAGMA journal_mode=WAL")
-                cursor.execute("PRAGMA foreign_keys=ON")
-                cursor.execute("PRAGMA synchronous=NORMAL")
-                cursor.close()
-
+        _engine = build_engine(database_url or get_settings().database_url)
+        _session_factory = None
     return _engine
 
 

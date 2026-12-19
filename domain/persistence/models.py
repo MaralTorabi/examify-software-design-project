@@ -43,6 +43,7 @@ class DocumentModel(Base):
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     owner_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    title: Mapped[str | None] = mapped_column(String(255), nullable=True)
     storage_key: Mapped[str] = mapped_column(Text, unique=True, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -89,6 +90,12 @@ class QuestionModel(Base):
     topic: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
     generation_mode: Mapped[str] = mapped_column(String(20), default="mock", nullable=False)
     provider: Mapped[str] = mapped_column(String(50), default="offline-mock", nullable=False)
+    review_status: Mapped[str] = mapped_column(
+        String(20), default="approved", server_default="approved", nullable=False
+    )
+    generation_run_id: Mapped[UUID | None] = mapped_column(
+        Uuid, ForeignKey("generation_runs.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False)
 
     document: Mapped[DocumentModel] = relationship("DocumentModel", back_populates="questions")
@@ -152,6 +159,8 @@ class ExamSessionModel(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC), nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completion_reason: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     student: Mapped[UserModel] = relationship("UserModel", back_populates="sessions")
     answers: Mapped[list[ExamAnswerModel]] = relationship("ExamAnswerModel", back_populates="session", cascade="all, delete-orphan")
@@ -180,6 +189,7 @@ class ExamSessionQuestionModel(Base):
     issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False)
 
     session: Mapped[ExamSessionModel] = relationship("ExamSessionModel", back_populates="session_questions")
+    question: Mapped[QuestionModel] = relationship("QuestionModel")
 
 
 # 11. exam_answers (ILF 11)
@@ -188,6 +198,8 @@ class ExamAnswerModel(Base):
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     submission_id: Mapped[UUID] = mapped_column(Uuid, unique=True, nullable=False, index=True)
+    client_submission_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    receipt: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     session_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("exam_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
     question_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("questions.id", ondelete="RESTRICT"), nullable=False)
     selected_index: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -196,3 +208,4 @@ class ExamAnswerModel(Base):
     submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False)
 
     session: Mapped[ExamSessionModel] = relationship("ExamSessionModel", back_populates="answers")
+    question: Mapped[QuestionModel] = relationship("QuestionModel")

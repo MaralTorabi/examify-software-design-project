@@ -9,7 +9,7 @@ from fastapi.security import APIKeyHeader
 from pydantic import BaseModel
 
 from api.auth import CurrentUser
-from api.routes.exams import owned_exam
+from api.routes.exams import exam_service
 from core.errors import AuthorizationError
 from core.types import ExamStateEnum
 from services.integration.locations import Location, LocationBatch, LocationInput, add_location
@@ -35,7 +35,7 @@ def list_locations(
     batch: Annotated[list[LocationBatch] | None, Query()] = None,
 ) -> list[Location]:
     response.headers["Cache-Control"] = "no-store"
-    with request.app.state.store.transaction() as connection:
+    with request.app.state.location_store.transaction() as connection:
         return query_locations(connection, batch or list(LocationBatch), q)
 
 
@@ -49,7 +49,7 @@ def create_location(
     expected = request.app.state.settings.location_editor_token
     if not expected or not token or not compare_digest(token.encode(), expected.encode()):
         raise AuthorizationError("A valid location editor token is required.")
-    with request.app.state.store.transaction(write=True) as connection:
+    with request.app.state.location_store.transaction(write=True) as connection:
         return add_location(connection, batch, point)
 
 
@@ -58,14 +58,7 @@ def exam_status(
     session_id: UUID, request: Request, response: Response, user: CurrentUser
 ) -> ExamStatus:
     response.headers["Cache-Control"] = "no-store"
-    with request.app.state.store.transaction() as connection:
-        exam = owned_exam(connection, session_id, user)
-    return ExamStatus(
-        session_id=session_id,
-        state=exam["state"],
-        answered_count=len(exam["answers"]),
-        target_question_count=exam["target_question_count"],
-    )
+    return ExamStatus.model_validate(exam_service(request).status(user.id, session_id))
 
 
 @router.get("/assistant/config")

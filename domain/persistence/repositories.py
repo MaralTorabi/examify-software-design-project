@@ -2,13 +2,15 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import exists, or_, select
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from domain.persistence.models import (
     DocumentModel,
+    DocumentPermissionModel,
     ExamAnswerModel,
     ExamSessionModel,
+    ExamSessionQuestionModel,
     QuestionModel,
     UserModel,
 )
@@ -59,6 +61,25 @@ class DocumentRepository:
         )
         return list(self.session.scalars(stmt).all())
 
+    def list_visible(self, actor_id: UUID) -> list[DocumentModel]:
+        shared = exists().where(
+            DocumentPermissionModel.document_id == DocumentModel.id,
+            DocumentPermissionModel.user_id == actor_id,
+        )
+        stmt = (
+            select(DocumentModel)
+            .options(selectinload(DocumentModel.questions))
+            .where(DocumentModel.deleted_at.is_(None), or_(DocumentModel.owner_id == actor_id, shared))
+            .order_by(DocumentModel.created_at.desc())
+        )
+        return list(self.session.scalars(stmt))
+
+    def is_shared(self, document_id: UUID, actor_id: UUID) -> bool:
+        return bool(self.session.scalar(select(exists().where(
+            DocumentPermissionModel.document_id == document_id,
+            DocumentPermissionModel.user_id == actor_id,
+        ))))
+
 
 class QuestionRepository:
     """Repository handling persistence operations for question bank."""
@@ -105,8 +126,10 @@ class ExamSessionRepository:
         stmt = (
             select(ExamSessionModel)
             .options(
-                joinedload(ExamSessionModel.answers),
-                joinedload(ExamSessionModel.session_questions),
+                selectinload(ExamSessionModel.answers)
+                .joinedload(ExamAnswerModel.question).selectinload(QuestionModel.sources),
+                selectinload(ExamSessionModel.session_questions)
+                .joinedload(ExamSessionQuestionModel.question).selectinload(QuestionModel.sources),
             )
             .where(ExamSessionModel.id == session_id)
         )

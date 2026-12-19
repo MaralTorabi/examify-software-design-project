@@ -1,5 +1,3 @@
-import json
-from datetime import UTC, datetime
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -14,10 +12,22 @@ from starlette.concurrency import run_in_threadpool
 
 from api.auth import CurrentUser
 from api.exception_handlers import UnsupportedFileError, UploadTooLargeError
-from api.storage import read_document, save_document
-from core.errors import AuthorizationError, NotFoundError, ValidationError
-from core.schemas import ExtractedPage, GenerationRequest, StudentQuestionView
+from api.storage import unit_of_work
+from core.errors import NotFoundError, ValidationError
+from core.schemas import ExtractedPage, GenerationBatch, GenerationRequest, StudentQuestionView
 from core.types import Difficulty, ReviewStatus
+from domain.application.documents import (
+    question_payload,
+    question_record,
+    utc_timestamp,
+    visible_document,
+)
+from domain.persistence.models import (
+    DocumentModel,
+    DocumentPageModel,
+    DocumentPermissionModel,
+    GenerationRunModel,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["documents"])
 MAX_SOURCE_CHARACTERS = 200_000
@@ -43,37 +53,21 @@ class ReviewQuestion(BaseModel):
     status: Literal[ReviewStatus.APPROVED, ReviewStatus.REJECTED]
 
 
-def visible_document(connection, doc_id, actor_id, *, owner_only=False):
-    document = read_document(connection, doc_id)
-    if document is None or (
-        actor_id != document["owner_id"] and actor_id not in document["shared_with"]
-    ):
-        raise NotFoundError("Document not found.")
-    if owner_only and actor_id != document["owner_id"]:
-        raise AuthorizationError("Only the document owner can perform this action.")
-    return document
-
-
-def document_view(document, actor_id):
+def document_view(document: DocumentModel, actor_id: UUID):
     return {
-        **{
-            key: document[key]
-            for key in (
-                "document_id",
-                "title",
-                "filename",
-                "sha256",
-                "size_bytes",
-                "status",
-                "page_count",
-                "extracted_page_count",
-                "uploaded_at",
-            )
-        },
-        "is_owner": document["owner_id"] == actor_id,
-        "question_count": len(document["questions"]),
+        "document_id": document.id,
+        "title": document.title or Path(document.filename).stem,
+        "filename": document.filename,
+        "sha256": document.sha256,
+        "size_bytes": document.size_bytes,
+        "status": document.status,
+        "page_count": document.page_count,
+        "extracted_page_count": document.extracted_page_count,
+        "uploaded_at": utc_timestamp(document.created_at).isoformat(),
+        "is_owner": document.owner_id == actor_id,
+        "question_count": len(document.questions),
         "approved_count": sum(
-            item["review_status"] == "approved" for item in document["questions"]
+            question.review_status == ReviewStatus.APPROVED for question in document.questions
         ),
     }
 
@@ -83,25 +77,27 @@ def save_source(request, actor_id, title, filename, raw_content, page_texts):
         raise ValidationError("The document contains no extractable text.")
     if sum(map(len, page_texts)) > MAX_SOURCE_CHARACTERS:
         raise UploadTooLargeError("The extracted text exceeds the prototype limit.")
-    doc_id = str(uuid4())
-    document = {
-        "document_id": doc_id,
-        "owner_id": actor_id,
-        "shared_with": [],
-        "title": title,
-        "filename": filename,
-        "sha256": sha256(raw_content).hexdigest(),
-        "size_bytes": len(raw_content),
-        "status": "Ready",
-        "page_count": len(page_texts),
-        "extracted_page_count": sum(bool(text.strip()) for text in page_texts),
-        "uploaded_at": datetime.now(UTC).isoformat(),
-        "pages": page_texts,
-        "questions": [],
-    }
-    with request.app.state.store.transaction(write=True) as connection:
-        save_document(connection, document)
-    return document_view(document, actor_id)
+    doc_id = uuid4()
+    document = DocumentModel(
+        id=doc_id,
+        owner_id=actor_id,
+        title=title,
+        filename=filename,
+        storage_key=f"extracted/{doc_id}",
+        sha256=sha256(raw_content).hexdigest(),
+        size_bytes=len(raw_content),
+        status="Ready",
+        page_count=len(page_texts),
+        extracted_page_count=sum(bool(text.strip()) for text in page_texts),
+        pages=[
+            DocumentPageModel(page_number=number, text_content=text)
+            for number, text in enumerate(page_texts, 1)
+        ],
+    )
+    with unit_of_work(request, write=True) as uow:
+        uow.documents.add(document)
+        uow.session.flush()
+        return document_view(document, actor_id)
 
 
 def extract_text(raw_content, extension, max_pages):
@@ -137,7 +133,7 @@ def from_text(body: PastedText, request: Request, user: CurrentUser):
     raw = body.text.encode("utf-8")
     if len(raw) > request.app.state.settings.max_pdf_size_bytes:
         raise UploadTooLargeError("The pasted text exceeds the upload limit.")
-    return save_source(request, str(user.id), title, f"{title}.txt", raw, [body.text])
+    return save_source(request, user.id, title, f"{title}.txt", raw, [body.text])
 
 
 @router.post("/documents/upload", status_code=201)
@@ -153,54 +149,42 @@ def upload(request: Request, user: CurrentUser, file: Annotated[UploadFile, File
     if not raw:
         raise ValidationError("The uploaded file is empty.")
     pages = extract_text(raw, extension, settings.max_pages)
-    return save_source(request, str(user.id), Path(filename).stem, filename, raw, pages)
+    return save_source(request, user.id, Path(filename).stem, filename, raw, pages)
 
 
 @router.get("/documents")
 def list_documents(request: Request, user: CurrentUser):
-    actor_id = str(user.id)
-    with request.app.state.store.transaction() as connection:
-        rows = connection.execute(
-            """SELECT data FROM prototype_documents AS document
-               WHERE json_extract(data, '$.owner_id') = ?
-                  OR EXISTS (SELECT 1 FROM json_each(document.data, '$.shared_with') WHERE value = ?)
-               ORDER BY json_extract(data, '$.uploaded_at') DESC""",
-            (actor_id, actor_id),
-        ).fetchall()
-    return [document_view(json.loads(row["data"]), actor_id) for row in rows]
+    with unit_of_work(request) as uow:
+        return [document_view(document, user.id) for document in uow.documents.list_visible(user.id)]
 
 
 @router.get("/documents/{doc_id}")
 def get_document(doc_id: UUID, request: Request, user: CurrentUser):
-    with request.app.state.store.transaction() as connection:
-        return document_view(visible_document(connection, doc_id, str(user.id)), str(user.id))
+    with unit_of_work(request) as uow:
+        return document_view(visible_document(uow.documents, doc_id, user.id), user.id)
 
 
 @router.post("/documents/{doc_id}/share")
 def share_document(doc_id: UUID, body: ShareRequest, request: Request, user: CurrentUser):
-    actor_id = str(user.id)
     email = body.email.strip().casefold()
-    with request.app.state.store.transaction(write=True) as connection:
-        document = visible_document(connection, doc_id, actor_id, owner_only=True)
-        recipient = connection.execute(
-            "SELECT id FROM prototype_users WHERE email = ?", (email,)
-        ).fetchone()
+    with unit_of_work(request, write=True) as uow:
+        visible_document(uow.documents, doc_id, user.id, owner_only=True)
+        recipient = uow.users.get_by_email(email)
         if recipient is None:
             raise NotFoundError("Recipient not found.")
-        if recipient["id"] != actor_id and recipient["id"] not in document["shared_with"]:
-            document["shared_with"].append(recipient["id"])
-            save_document(connection, document)
+        if recipient.id != user.id and not uow.documents.is_shared(doc_id, recipient.id):
+            uow.session.add(DocumentPermissionModel(document_id=doc_id, user_id=recipient.id))
     return {"document_id": doc_id, "shared_with": email}
 
 
 def load_pages(request, doc_id, actor_id):
-    with request.app.state.store.transaction() as connection:
-        document = visible_document(connection, doc_id, actor_id, owner_only=True)
-    return tuple(
-        ExtractedPage(document_id=doc_id, page_number=number, text=text)
-        for number, text in enumerate(document["pages"], 1)
-        if text.strip()
-    )
+    with unit_of_work(request) as uow:
+        document = visible_document(uow.documents, doc_id, actor_id, owner_only=True)
+        return tuple(
+            ExtractedPage(document_id=doc_id, page_number=page.page_number, text=page.text_content)
+            for page in sorted(document.pages, key=lambda page: page.page_number)
+            if page.text_content.strip()
+        )
 
 
 def citation_key(question):
@@ -210,14 +194,15 @@ def citation_key(question):
     )
 
 
-def append_questions(request, doc_id, actor_id, questions):
-    with request.app.state.store.transaction(write=True) as connection:
-        document = visible_document(connection, doc_id, actor_id, owner_only=True)
-        existing_ids = {item["question_id"] for item in document["questions"]}
+def append_questions(request, actor_id, generation: GenerationRequest, batch: GenerationBatch, questions):
+    doc_id = generation.document_id
+    with unit_of_work(request, write=True) as uow:
+        visible_document(uow.documents, doc_id, actor_id, owner_only=True)
+        existing = uow.questions.list_by_document(doc_id)
+        existing_ids = {str(item.id) for item in existing}
         existing_mock = {
-            citation_key(item)
-            for item in document["questions"]
-            if item["generation_mode"] == "mock"
+            citation_key(question_payload(item).model_dump(mode="json"))
+            for item in existing if item.generation_mode == "mock"
         }
         added = [
             item
@@ -225,10 +210,26 @@ def append_questions(request, doc_id, actor_id, questions):
             if item["question_id"] not in existing_ids
             and (item["generation_mode"] != "mock" or citation_key(item) not in existing_mock)
         ]
-        if added:
-            document["questions"].extend(added)
-            save_document(connection, document)
-    return added
+        warnings = list(batch.warnings)
+        if len(added) < len(batch.questions):
+            warnings.append("Duplicate or previously generated questions were skipped.")
+        run = GenerationRunModel(
+            document_id=doc_id,
+            requested_count=generation.question_count,
+            generated_count=len(added),
+            difficulty=generation.difficulty,
+            mode=batch.generation_mode,
+            provider=batch.provider,
+            fallback_reason=batch.fallback_reason,
+            warnings=warnings,
+        )
+        uow.session.add(run)
+        uow.session.flush()
+        for item in added:
+            row = question_record(doc_id, item)
+            row.generation_run_id = run.id
+            uow.questions.add(row)
+    return added, warnings
 
 
 def format_mock_question(item, language):
@@ -273,7 +274,7 @@ async def generate_questions(
     doc_id: UUID, request: Request, user: CurrentUser, body: GenerateQuestions | None = None
 ):
     body = body or GenerateQuestions()
-    pages = await run_in_threadpool(load_pages, request, doc_id, str(user.id))
+    pages = await run_in_threadpool(load_pages, request, doc_id, user.id)
     service = (
         request.app.state.live_generation if body.use_live else request.app.state.offline_generation
     )
@@ -308,10 +309,9 @@ async def generate_questions(
             format_mock_question(item, body.language)
         item["review_status"] = ReviewStatus.PENDING
         questions.append(item)
-    added = await run_in_threadpool(append_questions, request, doc_id, str(user.id), questions)
-    warnings = list(batch.warnings)
-    if len(added) < len(batch.questions):
-        warnings.append("Duplicate or previously generated questions were skipped.")
+    added, warnings = await run_in_threadpool(
+        append_questions, request, user.id, generation_request, batch, questions
+    )
     return {
         "generation_mode": batch.generation_mode,
         "provider": batch.provider,
@@ -323,46 +323,26 @@ async def generate_questions(
 
 @router.get("/documents/{doc_id}/questions")
 def list_questions(doc_id: UUID, request: Request, user: CurrentUser):
-    actor_id = str(user.id)
-    with request.app.state.store.transaction() as connection:
-        document = visible_document(connection, doc_id, actor_id)
-    if document["owner_id"] == actor_id:
-        return document["questions"]
-    return [
-        StudentQuestionView.model_validate(
-            {
-                key: item[key]
-                for key in (
-                    "question_id",
-                    "prompt",
-                    "options",
-                    "difficulty",
-                    "topic",
-                )
-            }
-        ).model_dump(mode="json")
-        for item in document["questions"]
-        if item["review_status"] == ReviewStatus.APPROVED
-    ]
+    with unit_of_work(request) as uow:
+        document = visible_document(uow.documents, doc_id, user.id)
+        questions = uow.questions.list_by_document(doc_id)
+        if document.owner_id == user.id:
+            return [
+                {**question_payload(item).model_dump(mode="json"), "review_status": item.review_status}
+                for item in questions
+            ]
+        return [
+            StudentQuestionView.from_payload(question_payload(item)).model_dump(mode="json")
+            for item in questions if item.review_status == ReviewStatus.APPROVED
+        ]
 
 
 @router.post("/questions/{question_id}/review")
 def review_question(question_id: UUID, body: ReviewQuestion, request: Request, user: CurrentUser):
-    with request.app.state.store.transaction(write=True) as connection:
-        row = connection.execute(
-            """SELECT data FROM prototype_documents AS document
-               WHERE EXISTS (SELECT 1 FROM json_each(document.data, '$.questions') AS question
-                             WHERE json_extract(question.value, '$.question_id') = ?)""",
-            (str(question_id),),
-        ).fetchone()
-        if row is None:
+    with unit_of_work(request, write=True) as uow:
+        question = uow.questions.get_by_id(question_id)
+        if question is None:
             raise NotFoundError("Question not found.")
-        document = visible_document(
-            connection, json.loads(row["data"])["document_id"], str(user.id), owner_only=True
-        )
-        question = next(
-            item for item in document["questions"] if item["question_id"] == str(question_id)
-        )
-        question["review_status"] = body.status
-        save_document(connection, document)
+        visible_document(uow.documents, question.document_id, user.id, owner_only=True)
+        question.review_status = body.status
     return {"question_id": question_id, "review_status": body.status}

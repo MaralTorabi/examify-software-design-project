@@ -124,3 +124,17 @@ Run the integration tests, the full suite, and Ruff from the repository root.
 & $examifyPython -B -m pytest -p no:cacheprovider
 & $examifyPython -B -m ruff check --no-cache .
 ```
+
+## 5. Application storage and upgrades
+
+The HTTP API uses the 11 SQLAlchemy domain tables for accounts, document pages
+and permissions, generation runs and question sources, and the exam lifecycle.
+Exam endpoints and the assistant status tool share the same application service.
+The map catalog continues to use its own table in the same SQLite database.
+
+On startup, Examify upgrades existing file-based SQLite databases and imports
+prototype accounts, documents, question banks, permissions, sessions, submitted
+answers and reports under their existing public IDs. It leaves the original
+`prototype_*` tables available for reference. Subsequent requests use the domain
+tables. The upgrade runs in one transaction and can be repeated after a restart.
+Set `DATABASE_URL` to a separate SQLite file to try the upgrade on a copy.

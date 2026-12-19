@@ -9,12 +9,17 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy import Engine
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.orm import sessionmaker
 from starlette.concurrency import run_in_threadpool
 
 from api.exception_handlers import register_exception_handlers
 from api.routes import auth, documents, exams, health, integration
-from api.storage import PrototypeStore
+from api.storage import LocationStore
 from core.config import Settings, get_settings
+from domain.persistence.database import build_engine
+from domain.persistence.migrations import initialize_schema
 from services.ai import OfflineMockAIAdapter, QuestionGenerationService
 from services.ai.live_adapter import build_default_ai_adapter
 from services.integration.locations import initialize_locations
@@ -23,16 +28,9 @@ DEFAULT_DEV_SECRET = "examify-development-secret-key-change-in-production"
 CLIENT_PATH = Path(__file__).resolve().parent.parent / "client"
 
 
-def init_db(store: PrototypeStore, *, initialize_domain: bool) -> None:
-    if initialize_domain:
-        try:
-            from domain.persistence.database import init_db as init_domain_db
-        except ModuleNotFoundError as exc:
-            if exc.name not in {"domain.persistence", "domain.persistence.database"}:
-                raise
-        else:
-            init_domain_db()
-    store.init_db()
+def init_db(engine: Engine, store: LocationStore) -> None:
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    initialize_schema(engine)
     with store.transaction(write=True) as connection:
         initialize_locations(connection)
 
@@ -42,23 +40,28 @@ def create_app(
     *,
     database_path: Path | None = None,
 ) -> FastAPI:
-    initialize_domain = settings is None and database_path is None
     settings = settings or get_settings()
     if database_path is None:
-        sqlite_path = settings.database_url.removeprefix("sqlite:///")
-        database_path = Path(
-            sqlite_path if sqlite_path != settings.database_url else "./examify.db"
-        )
-    store = PrototypeStore(database_path)
+        url = make_url(settings.database_url)
+        if url.get_backend_name() != "sqlite" or not url.database or url.database == ":memory:":
+            raise ValueError("Examify requires a file-based SQLite database.")
+        database_path = Path(url.database)
+    database_path = database_path.resolve()
+    store = LocationStore(database_path)
+    engine = build_engine(URL.create("sqlite", database=str(database_path)))
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        await run_in_threadpool(init_db, store, initialize_domain=initialize_domain)
-        yield
+        try:
+            await run_in_threadpool(init_db, engine, store)
+            yield
+        finally:
+            await run_in_threadpool(engine.dispose)
 
     app = FastAPI(title="Examify", version="1.0.0", lifespan=lifespan)
     app.state.settings = settings
-    app.state.store = store
+    app.state.location_store = store
+    app.state.session_factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     app.state.jwt_secret = (
         token_urlsafe(48)
         if settings.jwt_secret in {"", DEFAULT_DEV_SECRET}

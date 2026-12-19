@@ -20,8 +20,11 @@ from domain.persistence.repositories import (
 class SQLAlchemyUnitOfWork:
     """Unit of Work pattern managing database transactions and repository lifecycles with optimistic locking."""
 
-    def __init__(self, session_factory: sessionmaker[Session] | None = None) -> None:
+    def __init__(
+        self, session_factory: sessionmaker[Session] | None = None, *, write: bool = False
+    ) -> None:
         self.session_factory = session_factory or get_session_factory()
+        self.write = write
         self.session: Session | None = None
 
         self.users: UserRepository | None = None
@@ -32,6 +35,12 @@ class SQLAlchemyUnitOfWork:
 
     def __enter__(self) -> SQLAlchemyUnitOfWork:
         self.session = self.session_factory()
+        if self.session.get_bind().dialect.name == "sqlite":
+            try:
+                self.session.connection().exec_driver_sql("BEGIN IMMEDIATE" if self.write else "BEGIN")
+            except Exception:
+                self.session.close()
+                raise
         self.users = UserRepository(self.session)
         self.documents = DocumentRepository(self.session)
         self.questions = QuestionRepository(self.session)
@@ -41,15 +50,13 @@ class SQLAlchemyUnitOfWork:
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         if self.session is not None:
-            if exc_type is not None:
-                self.session.rollback()
-            else:
-                try:
+            try:
+                if exc_type is None:
                     self.session.commit()
-                except Exception:
+                else:
                     self.session.rollback()
-                    raise
-            self.session.close()
+            finally:
+                self.session.close()
 
     def commit(self) -> None:
         if self.session:
